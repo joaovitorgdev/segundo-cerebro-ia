@@ -1,4 +1,4 @@
-# 🧠 Segundo Cérebro para Agentes de IA
+# Segundo Cérebro para Agentes de IA
 
 > Memória de longo prazo para o **Claude Code** (e o Codex), guardada num cofre do **Obsidian**.
 > Python puro: um arquivo e zero dependências.

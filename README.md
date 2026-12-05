@@ -34,16 +34,16 @@ Três hooks do Claude Code ligam o agente a um cofre de notas Markdown:
 
 ## Em uso real
 
-Depois de ~5 semanas de uso diário em 20 projetos (Python, FastAPI, automação de vídeo, jogos), o cofre tem:
+Contagem de 05/12/2026, depois de ~6 semanas de uso diário em 27 projetos (Python, FastAPI, automação de vídeo, jogos). Os números crescem a cada entrega: no fim de novembro eram cerca de 1.400 notas atômicas, número citado no post do LinkedIn.
 
 | Tipo | Notas |
 |---|---|
-| Aprendizados (armadilha → causa → solução) | 532 |
-| Padrões reutilizáveis | 430 |
-| Decisões com motivo | 311 |
-| Sessões registradas | 251 |
+| Aprendizados (armadilha → causa → solução) | 775 |
+| Padrões reutilizáveis | 581 |
+| Decisões com motivo | 438 |
+| Sessões registradas | 374 |
 
-**De onde vêm esses números:** ninguém escreve essas notas à mão. Cada entrega concluída pelo agente (uma tarefa, não um commit) gera 1 nota de sessão e, em média, ~5 notas atômicas (decisões, padrões e aprendizados). Foram 31 dias com uso, ~8 entregas por dia, somando Claude Code e Codex em vários projetos ao mesmo tempo. Só 4 sessões vieram de importação inicial (backfill) de projetos anteriores. O cofre em si fica fora deste repositório: aqui está só o código.
+**De onde vêm esses números:** ninguém escreve essas notas à mão. Cada entrega concluída pelo agente (uma tarefa, não um commit) gera 1 nota de sessão e, em média, ~5 notas atômicas (decisões, padrões e aprendizados). Em média, ~8 entregas por dia, somando Claude Code e Codex em vários projetos ao mesmo tempo. Só 4 sessões vieram de importação inicial (backfill) de projetos anteriores. O cofre em si fica fora deste repositório: aqui está só o código.
 
 **Exemplo:** num projeto, o agente descobriu que o TikTok bloqueia o IP depois de ~10 páginas seguidas. Semanas depois, em outro projeto, o aviso chegou **antes** da primeira requisição.
 

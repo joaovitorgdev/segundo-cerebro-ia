@@ -1,4 +1,8 @@
-# Segundo Cérebro para Agentes de IA
+<div align="center">
+
+<img src=".github/readme/cabecalho.svg" width="880" alt="Segundo Cérebro: memória de longo prazo para o Claude Code e o Codex num cofre do Obsidian, via três hooks." />
+
+</div>
 
 > Memória de longo prazo para o **Claude Code** (e o Codex), guardada num cofre do **Obsidian**.
 > Python puro: um arquivo e zero dependências.
@@ -33,6 +37,12 @@ Três hooks do Claude Code ligam o agente a um cofre de notas Markdown:
 - **Organização:** projetos, decisões (com motivo), padrões, preferências, stack, aprendizados e sessões, cada tipo com uma cor no grafo do Obsidian.
 
 ## Em uso real
+
+<div align="center">
+
+<img src=".github/readme/notas.svg" width="880" alt="Notas no cofre em 05/12/2026: 775 aprendizados, 581 padrões, 438 decisões e 374 sessões, em 27 projetos." />
+
+</div>
 
 Contagem de 05/12/2026, depois de ~6 semanas de uso diário em 27 projetos (Python, FastAPI, automação de vídeo, jogos). Os números crescem a cada entrega: no fim de novembro eram cerca de 1.400 notas atômicas, número citado no post do LinkedIn.
 

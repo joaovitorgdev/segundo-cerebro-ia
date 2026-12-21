@@ -36,6 +36,12 @@ Três hooks do Claude Code ligam o agente a um cofre de notas Markdown:
 - **Registro (ao fim de cada entrega):** o hook `Stop` detecta se houve edição de código e pede ao agente um JSON com o que é **reutilizável**. O script transforma o JSON em notas atômicas ligadas por `[[wikilinks]]`.
 - **Organização:** projetos, decisões (com motivo), padrões, preferências, stack, aprendizados e sessões, cada tipo com uma cor no grafo do Obsidian.
 
+### Também cobre
+
+- **Sessões longas (hook `PreCompact`):** antes do Claude Code compactar o contexto, o script guarda um checkpoint com os últimos pedidos, os arquivos editados e a última resposta. Depois do compact, o `SessionStart` (com `source=compact`) o injeta de volta, e o agente continua de onde parou.
+- **Correções viram regras:** quando o pedido soa como correção ("não, …", "eu já disse", "não use…", "a partir de agora…"), ela vai para `04-Preferencias/Correcoes do Usuario.md`. O agente é instruído a travar as duradouras como preferência com `regra: sim`. As regras travadas entram no início de **toda** sessão, mesmo quando a busca não as traria.
+- **Mapa do código:** se o projeto tiver `graphify-out/GRAPH_REPORT.md` (gerado pelo graphify), o resumo e os nós centrais do grafo entram no início da sessão. Assim o agente consulta o mapa antes de varrer o código.
+
 ## Em uso real
 
 <div align="center">
@@ -71,7 +77,8 @@ Adicione os hooks no `~/.claude/settings.json`, trocando o caminho pelo seu:
   "hooks": {
     "SessionStart":     [{ "hooks": [{ "type": "command", "command": "python \"/caminho/MeuCerebro/_Sistema/cerebro.py\" hook-session" }] }],
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python \"/caminho/MeuCerebro/_Sistema/cerebro.py\" hook-prompt" }] }],
-    "Stop":             [{ "hooks": [{ "type": "command", "command": "python \"/caminho/MeuCerebro/_Sistema/cerebro.py\" hook-stop" }] }]
+    "Stop":             [{ "hooks": [{ "type": "command", "command": "python \"/caminho/MeuCerebro/_Sistema/cerebro.py\" hook-stop" }] }],
+    "PreCompact":       [{ "hooks": [{ "type": "command", "command": "python \"/caminho/MeuCerebro/_Sistema/cerebro.py\" hook-compact" }] }]
   }
 }
 ```
@@ -108,6 +115,8 @@ Por que não reescrever: o agente pode errar ao julgar uma contradição, e muit
 
 - **Stemmer simples:** tira o plural e corta a palavra em 6 letras. É rápido e junta variações ("deploy", "deployment"), mas pode juntar palavras diferentes ("importar" e "importante"). O limite mínimo de relevância (2 termos em comum ou um termo no título/tags) segura a maior parte dos falsos positivos.
 - **Sem sinônimos:** "OOM" e "estouro de memória" não se encontram. É o caso em que embeddings ganhariam.
+- **Detector de correções por regex:** ele pega as formas comuns em português, mas deixa passar correções indiretas ("hmm, prefiro do outro jeito"). Também pode disparar à toa; nesse caso o agente só não registra nada.
+- **Checkpoint só no Claude Code:** o Codex recebe as regras e o mapa do código, mas não tem o hook `PreCompact`.
 - **Próximo passo:** um conjunto de ~30 pares (pedido → nota esperada) nos testes para medir Recall@5 a cada mudança de pesos ou de stemmer.
 
 ## Testes

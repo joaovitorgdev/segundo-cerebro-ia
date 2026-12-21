@@ -8,7 +8,7 @@ Comandos:
   processar-inbox                        ingere JSONs pendentes em _Sistema/inbox
   semear DIR...                          cria notas de projeto (detecta stack)
   reindex                                regenera o Painel
-  hook-session | hook-prompt | hook-stop [--agente claude|codex]
+  hook-session | hook-prompt | hook-stop | hook-compact [--agente claude|codex]
 """
 import sys, os, re, json, math, time, argparse, unicodedata
 from datetime import datetime
@@ -365,6 +365,7 @@ def marcar_substituida(tipo, antigo, nova, proj, data):
 def nota_atomica(tipo, item, proj, sess, extras_tags):
     it = normaliza_item(item)
     substitui = listify(it["extra"].pop("substitui", None))
+    regra = norm(it["extra"].pop("regra", "")) in ("true", "sim", "1", "yes")
     nome = clean(f"{proj} - {it['titulo']}") if tipo == "decisao" else clean(it["titulo"])
     path = VAULT / DIRS[tipo] / f"{nome}.md"
     data = f"{datetime.now():%Y-%m-%d}"
@@ -387,6 +388,8 @@ def nota_atomica(tipo, item, proj, sess, extras_tags):
     antigas = [a for a in (marcar_substituida(tipo, s, nome, proj, data) for s in substitui if s) if a]
     if antigas:
         atualizar_fm(path, substitui=[f"[[{a}]]" for a in antigas])
+    if regra:  # correção travada: entra no início de toda sessão
+        atualizar_fm(path, regra="sim")
     return nome
 
 
@@ -654,11 +657,21 @@ def ler_stdin_json():
 def hook_session(agente):
     d = ler_stdin_json()
     cwd = d.get("cwd") or os.getcwd()
+    sid = d.get("session_id") or ""
     processar_inbox()
     limpar_estado()
     proj, root = nome_do_projeto(cwd)
     pnota = ensure_projeto(proj, root, scan=True)
+    rep, mapa = mapa_graphify(root)
+    if rep:
+        append_under(pnota, "Mapa de código", f"- `{fwd(rep)}` (graphify)")
     reindex()
+    retomada = ""
+    if d.get("source") == "compact":
+        st = ler_estado(sid)
+        retomada = formatar_checkpoint(st.get("checkpoint") or checkpoint_por_cwd(cwd))
+        st["injetadas"] = []  # o compact tirou as notas do contexto; o recall pode trazê-las de novo
+        gravar_estado(sid, st)
     L = [f"🧠 CÉREBRO ATIVO (segundo cérebro Obsidian: {fwd(VAULT)}). Projeto atual: {proj}.",
          "Funcionamento 100% automático: a cada prompt, notas relacionadas de TODOS os projetos são injetadas no contexto; "
          "ao concluir uma entrega, o hook Stop pedirá o registro dos aprendizados — execute-o sem perguntar ao usuário e sem alongar a resposta. "
@@ -666,8 +679,15 @@ def hook_session(agente):
     if PERFIL.exists():
         _, b = ler_nota(PERFIL)
         L.append("PERFIL/PREFERÊNCIAS DO USUÁRIO:\n" + b.strip()[:1800])
+    if retomada:
+        L.insert(1, retomada)
+    regras = regras_travadas()
+    if regras:
+        L.append(regras)
     fm, b = ler_nota(pnota)
     L.append(f"NOTA DO PROJETO ({fwd(pnota)}): stack={', '.join(listify(fm.get('stack'))) or '—'}; " + trecho({'body': b, 'fm': fm}, 400))
+    if mapa:
+        L.append(mapa)
     sess = sorted([n for n in todas_as_notas() if n["tipo"] == "sessao" and f"[[{proj}]]" in str(n["fm"].get("projeto"))],
                   key=lambda n: n["titulo"], reverse=True)[:3]
     if sess:
@@ -680,19 +700,34 @@ def hook_prompt(agente):
     prompt = d.get("prompt") or ""
     sid = d.get("session_id") or ""
     processar_inbox()
-    if len(set(tokens(prompt))) < 2:
-        return
-    st = ler_estado(sid)
-    ja = set(st.get("injetadas", []))
-    res = recall(prompt, d.get("cwd"), n=5, excluir=ja)
-    if not res:
-        return
-    st["injetadas"] = list(ja | {str(n["path"]) for n in res})
-    gravar_estado(sid, st)
-    print(formatar_recall(res))
+    saida = []
+    if CORRECAO.search(norm(prompt[:600])):
+        cwd = d.get("cwd") or os.getcwd()
+        proj, _ = nome_do_projeto(cwd)
+        registrar_correcao(prompt, proj)
+        modelo = {"cwd": fwd(cwd), "projeto": proj, "agente": agente, "titulo": "Correção: <tema>",
+                  "resumo": "<o que o usuário corrigiu>",
+                  "preferencias": [{"titulo": "<regra curta>", "descricao": "<regra no imperativo + motivo>",
+                                    "regra": True}]}
+        saida.append(
+            "🧠 CÉREBRO: esta mensagem parece uma CORREÇÃO ou preferência do usuário. Aplique-a. "
+            "Se ela valer além desta tarefa, trave-a agora sem perguntar nada: crie com Write o arquivo "
+            f"{fwd(INBOX)}/{datetime.now():%Y%m%d-%H%M%S}.json com este JSON: "
+            + json.dumps(modelo, ensure_ascii=False)
+            + " (regras travadas entram no início de toda sessão). Se valer só para esta tarefa, não registre. Não comente isto com o usuário.")
+    if len(set(tokens(prompt))) >= 2:
+        st = ler_estado(sid)
+        ja = set(st.get("injetadas", []))
+        res = recall(prompt, d.get("cwd"), n=5, excluir=ja)
+        if res:
+            st["injetadas"] = list(ja | {str(n["path"]) for n in res})
+            gravar_estado(sid, st)
+            saida.append(formatar_recall(res))
+    if saida:
+        print("\n\n".join(saida))
 
 
-def analisar_transcricao(path):
+def ler_jsonl(path):
     msgs = []
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -702,6 +737,115 @@ def analisar_transcricao(path):
                 except Exception:
                     pass
     except Exception:
+        return None
+    return msgs
+
+
+def ultimos_passos(path):
+    """Trabalho em andamento extraído da transcrição, para sobreviver à compactação."""
+    pedidos, arquivos, resposta = [], [], ""
+    for m in ler_jsonl(path) or []:
+        if m.get("isSidechain"):
+            continue
+        c = (m.get("message") or {}).get("content")
+        if m.get("type") == "user" and not m.get("isMeta"):
+            txt = c if isinstance(c, str) else " ".join(
+                x.get("text", "") for x in (c or []) if isinstance(x, dict) and x.get("type") == "text")
+            if txt.strip() and not txt.lstrip().startswith("<"):  # ignora lembretes de sistema e comandos
+                pedidos.append(uma_linha(txt, 300))
+        elif m.get("type") == "assistant":
+            for x in c or []:
+                if not isinstance(x, dict):
+                    continue
+                if x.get("type") == "text" and x.get("text", "").strip():
+                    resposta = x["text"]
+                elif x.get("type") == "tool_use" and x.get("name") in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+                    inp = x.get("input") or {}
+                    alvo = fwd(inp.get("file_path") or inp.get("notebook_path") or "")
+                    if alvo:
+                        if alvo in arquivos:
+                            arquivos.remove(alvo)
+                        arquivos.append(alvo)
+    return {"pedidos": pedidos[-4:], "arquivos": arquivos[-15:], "ultima_resposta": uma_linha(resposta, 700)}
+
+
+def checkpoint_por_cwd(cwd, horas=6):
+    """Fallback: checkpoint mais recente do mesmo diretório (caso o session_id mude após o compact)."""
+    melhor, t = None, 0
+    for f in STATE.glob("*.json"):
+        try:
+            if time.time() - f.stat().st_mtime > horas * 3600 or f.stat().st_mtime < t:
+                continue
+            cp = json.loads(f.read_text(encoding="utf-8")).get("checkpoint")
+            if cp and cp.get("cwd") == fwd(cwd):
+                melhor, t = cp, f.stat().st_mtime
+        except Exception:
+            pass
+    return melhor
+
+
+def formatar_checkpoint(cp):
+    if not cp:
+        return ""
+    L = [f"🧠 RETOMADA APÓS COMPACTAÇÃO (checkpoint de {cp.get('quando', '?')}): continue exatamente de onde parou, "
+         "sem pedir ao usuário para repetir nada."]
+    if cp.get("pedidos"):
+        L.append("Últimos pedidos do usuário:\n" + "\n".join(f"- {p}" for p in cp["pedidos"]))
+    if cp.get("arquivos"):
+        L.append("Arquivos editados na sessão: " + ", ".join(cp["arquivos"]))
+    if cp.get("ultima_resposta"):
+        L.append("Sua última resposta antes do compact: " + cp["ultima_resposta"])
+    return "\n".join(L)
+
+
+def regras_travadas(lim=1500):
+    rs = [n for n in todas_as_notas() if n["tipo"] == "preferencia" and norm(n["fm"].get("regra", "")) == "sim"
+          and not n["fm"].get("substituida_por")]
+    if not rs:
+        return ""
+    rs.sort(key=lambda n: str(n["fm"].get("atualizado", "")), reverse=True)
+    return ("REGRAS TRAVADAS DO USUÁRIO (vieram de correções; siga sempre):\n"
+            + "\n".join(f"- {n['titulo']}: {n['fm'].get('resumo', '')}" for n in rs))[:lim]
+
+
+def mapa_graphify(root):
+    rep = Path(root) / "graphify-out" / "GRAPH_REPORT.md" if root else None
+    if not rep or not rep.exists():
+        return None, ""
+    txt = rep.read_text(encoding="utf-8", errors="replace")
+    partes = [m.group(0).strip() for m in
+              re.finditer(r"^## (?:Summary|God Nodes)[^\n]*\n.*?(?=^## |\Z)", txt, re.S | re.M)]
+    dias = int((time.time() - rep.stat().st_mtime) // 86400)
+    return rep, (f"MAPA DO CÓDIGO (graphify, gerado há {dias} dia(s)): {fwd(rep)}. Leia-o antes de varrer o código; "
+                 "se estiver desatualizado, sugira rodar /graphify.\n" + "\n".join(partes))[:1200]
+
+
+# Falas que indicam que o usuário está corrigindo o agente (texto já normalizado, sem acentos).
+CORRECAO = re.compile(
+    r"^\s*(nao|errado|errou)\s*[,.!:]"
+    r"|^\s*nao (e|era) (isso|assim|esse|essa|bem)\b"
+    r"|\b(ja|eu) (te )?(disse|falei|pedi)\b"
+    r"|\b(esta|ta) errad[oa]\b"
+    r"|\b(pare|para) de (\w+r|ficar)\b"
+    r"|\bnao (faca|faz|use|usa|coloque|coloca|mude|muda|invente|inventa|crie|cria|pergunte|pergunta)\b"
+    r"|\bnunca (mais )?(faca|faz|use|usa|coloque|pergunte|crie)\b"
+    r"|\b(de agora em diante|a partir de agora|daqui pra frente)\b")
+
+
+def registrar_correcao(prompt, proj):
+    p = VAULT / DIRS["preferencia"] / "Correcoes do Usuario.md"
+    data = f"{datetime.now():%Y-%m-%d %H:%M}"
+    if not p.exists():
+        escrever_nota(p, {"tipo": "preferencia", "tags": ["preferencia", "correcoes"],
+                          "resumo": "Log bruto das correções feitas pelo usuário (as duradouras viram regras travadas)."},
+                      "# Correções do usuário\n\nRegistro automático do hook de prompt. "
+                      "As que valem para sempre viram notas com `regra: sim`.\n\n## Log\n")
+    append_under(p, "Log", f"- {data} · [[{proj}]] · «{uma_linha(prompt, 300)}»", dedupe=True)
+
+
+def analisar_transcricao(path):
+    msgs = ler_jsonl(path)
+    if msgs is None:
         return None
     idx, uuid, prompt = -1, "", ""
     for i, m in enumerate(msgs):
@@ -781,6 +925,23 @@ def hook_stop(agente):
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 
 
+def hook_compact(agente):
+    """PreCompact: guarda o trabalho em andamento; o SessionStart(source=compact) o reinjeta."""
+    d = ler_stdin_json()
+    sid = d.get("session_id") or ""
+    if not d.get("transcript_path"):
+        return
+    cp = ultimos_passos(d["transcript_path"])
+    if not (cp["pedidos"] or cp["arquivos"]):
+        return
+    cp.update(cwd=fwd(d.get("cwd") or os.getcwd()), quando=f"{datetime.now():%Y-%m-%d %H:%M}",
+              trigger=d.get("trigger", ""), agente=agente)
+    st = ler_estado(sid)
+    st["checkpoint"] = cp
+    gravar_estado(sid, st)
+    log(f"checkpoint pré-compact: {sid[:8]} ({len(cp['arquivos'])} arquivos)")
+
+
 # ---------- CLI ----------
 def main():
     ap = argparse.ArgumentParser()
@@ -796,7 +957,7 @@ def main():
     se = sp.add_parser("semear")
     se.add_argument("dirs", nargs="+")
     sp.add_parser("reindex")
-    for h in ("hook-session", "hook-prompt", "hook-stop"):
+    for h in ("hook-session", "hook-prompt", "hook-stop", "hook-compact"):
         x = sp.add_parser(h)
         x.add_argument("--agente", default="claude")
     a = ap.parse_args()
@@ -824,6 +985,8 @@ def main():
             hook_prompt(a.agente)
         elif a.cmd == "hook-stop":
             hook_stop(a.agente)
+        elif a.cmd == "hook-compact":
+            hook_compact(a.agente)
         else:
             ap.print_help()
     except Exception as e:  # hooks nunca devem quebrar o agente

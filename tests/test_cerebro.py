@@ -79,3 +79,63 @@ def test_licao_nova_substitui_antiga_sem_apagar(tmp_path):
     saida = rodar(script, "recall", "cache de sessão sqlite", "--cwd", str(tmp_path / "projeto-b"))
     assert saida.index("Cache de sessão em Redis") < saida.index("Cache de sessão em SQLite")
     assert "SUBSTITUÍDA por Cache de sessão em Redis" in saida
+
+
+def test_checkpoint_do_precompact_volta_depois_do_compact(tmp_path):
+    script = cofre_temporario(tmp_path)
+    projeto = tmp_path / "projeto-a"
+    projeto.mkdir()
+    transcricao = tmp_path / "sessao.jsonl"
+    linhas = [
+        {"type": "user", "message": {"content": "<system-reminder>ignorar</system-reminder>"}},
+        {"type": "user", "message": {"content": "refatora o parser de notas"}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": "C:\\proj\\parser.py"}},
+            {"type": "text", "text": "Parser refatorado, falta testar."}]}},
+    ]
+    transcricao.write_text("\n".join(json.dumps(l) for l in linhas), encoding="utf-8")
+    rodar(script, "hook-compact", entrada=json.dumps(
+        {"session_id": "s1", "transcript_path": str(transcricao), "cwd": str(projeto)}))
+
+    saida = rodar(script, "hook-session", entrada=json.dumps(
+        {"session_id": "s1", "cwd": str(projeto), "source": "compact"}))
+    assert "RETOMADA APÓS COMPACTAÇÃO" in saida
+    assert "refatora o parser de notas" in saida and "C:/proj/parser.py" in saida
+    assert "ignorar" not in saida
+
+    normal = rodar(script, "hook-session", entrada=json.dumps({"session_id": "s1", "cwd": str(projeto)}))
+    assert "RETOMADA" not in normal
+
+
+def test_correcao_e_logada_e_regra_travada_entra_em_toda_sessao(tmp_path):
+    script = cofre_temporario(tmp_path)
+    projeto = tmp_path / "projeto-a"
+    projeto.mkdir()
+    pedido = {"session_id": "s1", "cwd": str(projeto), "prompt": "não, eu já disse para não usar Apps Script"}
+    assert "CORREÇÃO" in rodar(script, "hook-prompt", entrada=json.dumps(pedido))
+    log = (tmp_path / "04-Preferencias" / "Correcoes do Usuario.md").read_text(encoding="utf-8")
+    assert "não usar Apps Script" in log
+
+    neutro = {"session_id": "s1", "cwd": str(projeto), "prompt": "não sei como fazer o deploy"}
+    assert "CORREÇÃO" not in rodar(script, "hook-prompt", entrada=json.dumps(neutro))
+
+    regra = {"projeto": "projeto-a", "titulo": "Correção",
+             "preferencias": [{"titulo": "Nunca usar Apps Script", "descricao": "Publicar como site estático.",
+                               "regra": True}]}
+    rodar(script, "registrar", "--stdin", entrada=json.dumps(regra))
+    saida = rodar(script, "hook-session", entrada=json.dumps({"session_id": "s2", "cwd": str(tmp_path / "outro")}))
+    assert "REGRAS TRAVADAS" in saida and "Nunca usar Apps Script" in saida
+
+
+def test_mapa_do_graphify_entra_na_sessao(tmp_path, tmp_path_factory):
+    script = cofre_temporario(tmp_path)
+    projeto = tmp_path_factory.mktemp("projeto-a")  # fora do cofre, como um projeto real
+    (projeto / "graphify-out").mkdir()
+    (projeto / "graphify-out" / "GRAPH_REPORT.md").write_text(
+        "# Graph Report\n\n## Summary\n- 10 nodes\n\n## God Nodes (most connected)\n1. `main()` - 7 edges\n\n"
+        "## Communities\n- detalhe que não deve entrar\n", encoding="utf-8")
+    saida = rodar(script, "hook-session", entrada=json.dumps({"session_id": "s1", "cwd": str(projeto)}))
+    assert "MAPA DO CÓDIGO" in saida and "`main()` - 7 edges" in saida
+    assert "detalhe que não deve entrar" not in saida
+    nota = next((tmp_path / "01-Projetos").glob("projeto-a*.md")).read_text(encoding="utf-8")
+    assert "## Mapa de código" in nota
